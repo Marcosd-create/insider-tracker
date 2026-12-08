@@ -24,6 +24,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
@@ -105,17 +106,29 @@ class TwelveData:
         self.used += credits
 
     def get(self, path: str, params: dict, credits: int = 1) -> dict:
+        """Anfrage an Twelve Data. Bei „zu viele Anfragen“ (429) bis zu 5-mal 61 s warten und wiederholen –
+        z. B. wenn die Marktliste gleichzeitig läuft und sich das Minutenlimit teilt."""
         params = dict(params, apikey=self.key)
         url = f"{TD_BASE}/{path}?{urllib.parse.urlencode(params)}"
-        for attempt in range(3):
+        data: dict = {}
+        for attempt in range(6):
             self._throttle(credits)
-            with urllib.request.urlopen(url, timeout=30) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            if isinstance(data, dict) and data.get("status") == "error" and data.get("code") == 429 and attempt < 2:
-                it.log("  Limit erreicht, warte 61s …")
+            limited = False
+            try:
+                with urllib.request.urlopen(url, timeout=30) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                limited = isinstance(data, dict) and data.get("status") == "error" and data.get("code") == 429
+            except urllib.error.HTTPError as err:
+                if err.code != 429:
+                    raise
+                limited = True
+            if limited and attempt < 5:
+                it.log("  Twelve-Data-Limit erreicht (läuft evtl. gerade die Marktliste?), warte 61 s …")
                 time.sleep(61)
                 self.window_start, self.used = time.time(), 0
                 continue
+            if limited:
+                raise RuntimeError("Twelve-Data-Limit dauerhaft erreicht – nächster Lauf versucht es erneut.")
             return data
         return data
 
@@ -615,14 +628,19 @@ def main() -> int:
         depot["id"], depot["name"], depot["rules"] = d["id"], d["name"], rules
         history.setdefault("points", [])
 
-        events = execute_pending(depot, trades, rules, td)
-        events += process_signals(depot, trades, rules, td)
-        if valuation_due(depot):
-            events += valuate(depot, rules, td, history)
-        elif intraday_due(history):
-            intraday_snapshot(depot, td, history)
-        else:
-            update_summary(depot)
+        events: list[str] = []
+        try:
+            events += execute_pending(depot, trades, rules, td)
+            events += process_signals(depot, trades, rules, td)
+            if valuation_due(depot):
+                events += valuate(depot, rules, td, history)
+            elif intraday_due(history):
+                intraday_snapshot(depot, td, history)
+            else:
+                update_summary(depot)
+        except Exception as err:  # Zwischenstand trotzdem speichern, nächster Lauf macht weiter
+            it.log(f"Fehler in {d['name']}: {err}")
+            failed = True
         depot["transactions"] = depot["transactions"][:500]
         loaded[d["id"]] = (depot, history)
 
