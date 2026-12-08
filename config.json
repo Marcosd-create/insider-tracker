@@ -33,5 +33,25 @@
     "fee_eur": 1.0,
     "spread_pct": 0.1,
     "benchmark": "SPY"
-  }
+  },
+  "depots": [
+    {
+      "id": "a",
+      "name": "Depot A · feste Regeln",
+      "file": "depot.json",
+      "history": "history.json"
+    },
+    {
+      "id": "b",
+      "name": "Depot B · Trailing Stop",
+      "file": "depot_b.json",
+      "history": "history_b.json",
+      "rules": {
+        "_hinweis": "Verkauf 20 % unter dem höchsten Schlusskurs seit Kauf, keine feste Gewinnmitnahme, max. 1 Jahr halten",
+        "trailing_stop_pct": 20,
+        "take_profit_pct": null,
+        "hold_days": 365
+      }
+    }
+  ]
 }
