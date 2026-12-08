@@ -9,6 +9,10 @@ Läuft direkt nach insider_tracker.py (gleicher GitHub-Actions-Lauf).
 2. Einmal pro Handelstag nach US-Börsenschluss alle Positionen bewerten und
    nach Haltedauer, Stop-Loss oder Gewinnmitnahme verkaufen.
 3. Depotwert und S&P-500-Vergleich (SPY) in die Historie schreiben.
+4. Während der Handelszeit stündlich Depotwerte für das 1-Tages-Diagramm speichern.
+
+Mehrere Depots (config.json → "depots") laufen parallel mit denselben Kaufsignalen,
+aber eigenen Verkaufsregeln, z. B. A: feste Regeln, B: Trailing Stop.
 
 Kurse: Twelve Data (Secret TWELVEDATA_API_KEY). Gratis-Stufe: 8 Credits pro
 Minute, 800 pro Tag – die Engine hält sich automatisch daran.
@@ -30,8 +34,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import insider_tracker as it  # noqa: E402  (Hilfsfunktionen + Benachrichtigungen)
 
 ROOT = it.ROOT
-DEPOT_PATH = ROOT / "docs" / "data" / "depot.json"
-HISTORY_PATH = ROOT / "docs" / "data" / "history.json"
+DATA_DIR = ROOT / "docs" / "data"
+DEPOT_PATH = DATA_DIR / "depot.json"
+HISTORY_PATH = DATA_DIR / "history.json"
+INTRADAY_EVERY_MIN = 55          # Abstand der Stundenwerte während der Handelszeit
+INTRADAY_KEEP_DAYS = 7
+
+DEFAULT_DEPOTS = [
+    {"id": "a", "name": "Depot A · feste Regeln", "file": "depot.json", "history": "history.json"},
+]
 
 TD_BASE = "https://api.twelvedata.com"
 CREDITS_PER_MINUTE = 8
@@ -54,6 +65,7 @@ DEFAULT_RULES = {
     "hold_days": 182,
     "stop_loss_pct": -20,
     "take_profit_pct": 50,
+    "trailing_stop_pct": None,
     "fee_eur": 1.0,
     "spread_pct": 0.1,
     "benchmark": "SPY",
@@ -78,6 +90,7 @@ class TwelveData:
         self.window_start = 0.0
         self.used = 0
         self.fx_cache: float | None = None
+        self.quote_cache: dict[str, dict | None] = {}
 
     def _throttle(self, credits: int) -> None:
         now = time.time()
@@ -125,12 +138,25 @@ class TwelveData:
                     it.log(f"  Kein Kurs für {sym}: {msg}")
         return out
 
+    def quotes(self, symbols: list[str]) -> dict[str, dict]:
+        """Kurs, Vortag und Tagesveränderung, in Paketen zu max. 8 Symbolen. Pro Lauf zwischengespeichert."""
+        symbols = [x for x in dict.fromkeys(s for s in symbols if s) if x not in self.quote_cache]
+        for i in range(0, len(symbols), CREDITS_PER_MINUTE):
+            chunk = symbols[i:i + CREDITS_PER_MINUTE]
+            data = self.get("quote", {"symbol": ",".join(chunk)}, credits=len(chunk))
+            if len(chunk) == 1:
+                data = {chunk[0]: data}
+            for sym in chunk:
+                entry = data.get(sym) if isinstance(data, dict) else None
+                ok = isinstance(entry, dict) and entry.get("status") != "error" and it.to_float(str(entry.get("close", "")))
+                if not ok:
+                    it.log(f"  Kein Kurs für {sym}: {entry.get('message') if isinstance(entry, dict) else data}")
+                self.quote_cache[sym] = entry if ok else None
+        return {k: v for k, v in self.quote_cache.items() if v}
+
     def quote(self, symbol: str) -> dict | None:
-        data = self.get("quote", {"symbol": symbol})
-        if not isinstance(data, dict) or data.get("status") == "error":
-            it.log(f"  Kein Kurs für {symbol}: {data.get('message') if isinstance(data, dict) else data}")
-            return None
-        return data
+        self.quotes([symbol])
+        return self.quote_cache.get(symbol)
 
     def eurusd(self) -> float:
         """Wie viele USD ein Euro kostet."""
@@ -150,10 +176,17 @@ def now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def load_rules() -> dict:
-    rules = dict(DEFAULT_RULES)
-    rules.update({k: v for k, v in it.load_json(it.CONFIG_PATH, {}).get("depot", {}).items() if not k.startswith("_")})
-    return rules
+def load_depot_defs() -> list[dict]:
+    """Gemeinsame Regeln aus "depot", je Depot überschreibbar unter "depots" → "rules"."""
+    cfg = it.load_json(it.CONFIG_PATH, {})
+    base = dict(DEFAULT_RULES)
+    base.update({k: v for k, v in cfg.get("depot", {}).items() if not k.startswith("_")})
+    defs = []
+    for d in cfg.get("depots") or DEFAULT_DEPOTS:
+        rules = dict(base)
+        rules.update({k: v for k, v in (d.get("rules") or {}).items() if not k.startswith("_")})
+        defs.append({**d, "rules": rules})
+    return defs
 
 
 def new_depot(rules: dict, td: TwelveData) -> dict:
@@ -412,85 +445,133 @@ def execute_sell(depot: dict, pos: dict, price: float, fx: float, rules: dict, r
     return msg
 
 
+def apply_quote(pos: dict, q: dict | None, fx: float) -> float:
+    """Aktuellen Kurs, Tagesveränderung und Wert einer Position aktualisieren. Gibt den Kurs zurück."""
+    price = it.to_float(str(q.get("close", ""))) if q else None
+    if not price:
+        price = pos.get("last_price_usd") or pos["buy_price_usd"]
+    pos["last_price_usd"] = price
+    if q:
+        prev = it.to_float(str(q.get("previous_close", "")))
+        if prev:
+            pos["prev_close_usd"] = prev
+            pos["day_change_pct"] = round((price / prev - 1) * 100, 2)
+        pos["price_time"] = str(q.get("datetime", ""))
+    value = position_value(pos, price, fx)
+    pos["value_eur"] = round(value, 2)
+    pos["pnl_pct"] = round((value / pos["cost_eur"] - 1) * 100, 2)
+    return price
+
+
+def benchmark_value(depot: dict, quotes: dict[str, dict], fx: float, fallback: float) -> float:
+    b = depot["benchmark"]
+    q = quotes.get(b["symbol"])
+    price = it.to_float(str(q.get("close", ""))) if q else None
+    return b["shares"] * price / fx if price else fallback
+
+
+def update_summary(depot: dict, bench_value: float | None = None) -> float:
+    invested = sum(p.get("value_eur", p["cost_eur"]) for p in depot["positions"])
+    total = depot["cash_eur"] + invested
+    s = depot.setdefault("summary", {})
+    s["value_eur"] = round(total, 2)
+    s["return_pct"] = round((total / depot["start_capital_eur"] - 1) * 100, 2)
+    if bench_value is not None:
+        s["benchmark_eur"] = round(bench_value, 2)
+        s["benchmark_return_pct"] = round((bench_value / depot["start_capital_eur"] - 1) * 100, 2)
+    s.setdefault("benchmark_eur", depot["start_capital_eur"])
+    s.setdefault("benchmark_return_pct", 0.0)
+    return total
+
+
 def valuate(depot: dict, rules: dict, td: TwelveData, history: dict) -> list[str]:
     """Nach Börsenschluss bewerten. Verkaufssignale werden für die nächste Eröffnung vorgemerkt."""
     events: list[str] = []
     bench = depot["benchmark"]["symbol"]
-    tickers = [p["ticker"] for p in depot["positions"]] + [bench]
-    prices = td.prices(tickers)
+    quotes = td.quotes([p["ticker"] for p in depot["positions"]] + [bench])
     fx = td.eurusd()
     today = now_utc()
     pending_sells = depot.setdefault("pending_sells", [])
+    trail = rules.get("trailing_stop_pct")
+    tp = rules.get("take_profit_pct")
+    sl = rules.get("stop_loss_pct")
 
     for pos in depot["positions"]:
-        price = prices.get(pos["ticker"], pos.get("last_price_usd"))
-        pos["last_price_usd"] = price
-        value = position_value(pos, price, fx)
-        pos["value_eur"] = round(value, 2)
-        pct = (value / pos["cost_eur"] - 1) * 100
-        pos["pnl_pct"] = round(pct, 2)
+        price = apply_quote(pos, quotes.get(pos["ticker"]), fx)
+        pct = pos["pnl_pct"]
+        peak = max(pos.get("peak_price_usd") or pos["buy_price_usd"], price)
+        pos["peak_price_usd"] = round(peak, 4)
         held = (today - it.parse_dt(pos["buy_date"])).days
 
         reason = None
-        if pct <= rules["stop_loss_pct"]:
+        if sl is not None and pct <= sl:
             reason = f"Stop-Loss ({pct:+.1f} % zum Schluss)"
-        elif pct >= rules["take_profit_pct"]:
+        elif trail and price <= peak * (1 - trail / 100):
+            reason = f"Trailing Stop: {(price / peak - 1) * 100:.1f} % unter dem Hoch von {peak:.2f} $ (gesamt {pct:+.1f} %)"
+        elif tp is not None and pct >= tp:
             reason = f"Gewinnmitnahme ({pct:+.1f} % zum Schluss)"
         elif held >= rules["hold_days"]:
-            reason = f"Haltedauer {held} Tage erreicht"
+            reason = f"Haltedauer {held} Tage erreicht ({pct:+.1f} %)"
         if reason and not any(o["ticker"] == pos["ticker"] for o in pending_sells):
             pending_sells.append({"ticker": pos["ticker"], "reason": reason, "queued": today.isoformat(timespec="seconds")})
             msg = f"⏳ Verkauf vorgemerkt: {pos['ticker']} – {reason}. Ausführung zum nächsten Eröffnungskurs."
             events.append(msg)
             it.log("  " + msg)
 
-    invested = sum(p["value_eur"] for p in depot["positions"])
-    total = depot["cash_eur"] + invested
-    b = depot["benchmark"]
-    bench_price = prices.get(bench)
-    bench_value = b["shares"] * bench_price / fx if bench_price else (history["points"][-1]["benchmark_eur"] if history["points"] else depot["start_capital_eur"])
+    last_bench = history["points"][-1]["benchmark_eur"] if history["points"] else depot["start_capital_eur"]
+    bench_value = benchmark_value(depot, quotes, fx, last_bench)
+    total = update_summary(depot, bench_value)
+    depot["summary"]["as_of"] = today.isoformat(timespec="seconds")
     point = {
         "date": today.date().isoformat(),
         "value_eur": round(total, 2),
         "cash_eur": depot["cash_eur"],
-        "invested_eur": round(invested, 2),
+        "invested_eur": round(total - depot["cash_eur"], 2),
         "positions": len(depot["positions"]),
         "benchmark_eur": round(bench_value, 2),
         "fx": fx,
     }
     history["points"] = [p for p in history["points"] if p["date"] != point["date"]] + [point]
     depot["last_valuation"] = today.date().isoformat()
-    depot["summary"] = {
-        "value_eur": point["value_eur"],
-        "return_pct": round((total / depot["start_capital_eur"] - 1) * 100, 2),
-        "benchmark_eur": point["benchmark_eur"],
-        "benchmark_return_pct": round((bench_value / depot["start_capital_eur"] - 1) * 100, 2),
-        "as_of": today.isoformat(timespec="seconds"),
-    }
     it.log(f"Bewertung: {total:,.0f} € (Vergleich {bench}: {bench_value:,.0f} €)")
     return events
 
 
-def refresh_summary(depot: dict) -> None:
-    """Zusammenfassung nach Käufen aktualisieren (ohne neue Kurse)."""
-    invested = sum(p.get("value_eur", p["cost_eur"]) for p in depot["positions"])
-    total = depot["cash_eur"] + invested
-    s = depot.setdefault("summary", {})
-    s.update({
-        "value_eur": round(total, 2),
-        "return_pct": round((total / depot["start_capital_eur"] - 1) * 100, 2),
-    })
-    s.setdefault("benchmark_eur", depot["start_capital_eur"])
-    s.setdefault("benchmark_return_pct", 0.0)
+def intraday_due(history: dict) -> bool:
+    if os.environ.get("FORCE_INTRADAY") == "1":
+        return True
+    if not in_regular_hours():
+        return False
+    pts = history.get("intraday") or []
+    last = it.parse_dt(pts[-1]["t"]) if pts else None
+    return not last or (now_utc() - last) >= timedelta(minutes=INTRADAY_EVERY_MIN)
 
 
-def notify(events: list[str]) -> None:
+def intraday_snapshot(depot: dict, td: TwelveData, history: dict) -> None:
+    """Stündlicher Depotwert während der Handelszeit (für das 1-Tages-Diagramm)."""
+    bench = depot["benchmark"]["symbol"]
+    quotes = td.quotes([p["ticker"] for p in depot["positions"]] + [bench])
+    fx = td.eurusd()
+    for pos in depot["positions"]:
+        apply_quote(pos, quotes.get(pos["ticker"]), fx)
+    pts = history.setdefault("intraday", [])
+    last_bench = pts[-1]["benchmark_eur"] if pts else depot.get("summary", {}).get("benchmark_eur", depot["start_capital_eur"])
+    bench_value = benchmark_value(depot, quotes, fx, last_bench)
+    total = update_summary(depot, bench_value)
+    now = now_utc()
+    pts.append({"t": now.isoformat(timespec="seconds"), "value_eur": round(total, 2), "benchmark_eur": round(bench_value, 2)})
+    cutoff = now - timedelta(days=INTRADAY_KEEP_DAYS)
+    history["intraday"] = [p for p in pts if (it.parse_dt(p["t"]) or now) >= cutoff]
+
+
+def notify(events: list[str], title: str = "Test-Depot") -> None:
     if not events:
         return
     topic = os.environ.get("NTFY_TOPIC", "").strip()
     if topic:
         server = (os.environ.get("NTFY_SERVER", "").strip() or "https://ntfy.sh").rstrip("/")
-        title = "Test-Depot: 1 Aktion" if len(events) == 1 else f"Test-Depot: {len(events)} Aktionen"
+        title = f"{title}: 1 Aktion" if len(events) == 1 else f"{title}: {len(events)} Aktionen"
+        title = title.encode("latin-1", "replace").decode("latin-1")
         req = urllib.request.Request(f"{server}/{topic}", data="\n\n".join(events).encode("utf-8"),
                                      headers={"Title": title, "Tags": "briefcase"}, method="POST")
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -498,38 +579,66 @@ def notify(events: list[str]) -> None:
 
 
 # --------------------------------------------------------------------------- #
+def clone_depot(source: dict, source_history: dict) -> tuple[dict, dict]:
+    """Neues Depot startet als Kopie eines bestehenden, damit der Vergleich fair ist."""
+    depot = json.loads(json.dumps(source))
+    depot["pending_sells"] = []
+    depot["cloned_from_date"] = now_utc().isoformat(timespec="seconds")
+    return depot, json.loads(json.dumps(source_history))
+
+
 def main() -> int:
     key = os.environ.get("TWELVEDATA_API_KEY", "").strip()
     if not key:
         it.log("TWELVEDATA_API_KEY fehlt – Depot-Engine übersprungen.")
         return 0
-    rules = load_rules()
     td = TwelveData(key)
-    depot = it.load_json(DEPOT_PATH, None)
-    before = json.dumps(depot, sort_keys=True)
-    history = it.load_json(HISTORY_PATH, {"points": []})
-    if not depot:
-        depot = new_depot(rules, td)
-    depot["rules"] = rules
-
     trades = it.load_json(it.TRADES_PATH, {"trades": []}).get("trades", [])
-    events = execute_pending(depot, trades, rules, td)
-    events += process_signals(depot, trades, rules, td)
-    if valuation_due(depot):
-        events += valuate(depot, rules, td, history)
-        it.save_json(HISTORY_PATH, history, pretty=False)
-    else:
-        refresh_summary(depot)
-    depot["transactions"] = depot["transactions"][:500]
+    defs = load_depot_defs()
+    loaded: dict[str, tuple[dict, dict]] = {}
+    failed = False
 
-    if json.dumps(depot, sort_keys=True) != before:
-        it.save_json(DEPOT_PATH, depot, pretty=False)
-    try:
-        notify(events)
-    except Exception as err:
-        it.log(f"Push fehlgeschlagen: {err}")
-        return 1
-    return 0
+    for d in defs:
+        depot_path, hist_path = DATA_DIR / d["file"], DATA_DIR / d["history"]
+        rules = d["rules"]
+        depot = it.load_json(depot_path, None)
+        history = it.load_json(hist_path, {"points": []})
+        before = json.dumps([depot, history], sort_keys=True)
+        it.log(f"— {d['name']} —")
+        if not depot:
+            first = next(iter(loaded.values()), None)
+            if first:
+                depot, history = clone_depot(*first)
+                it.log(f"Neues Depot als Kopie von {defs[0]['name']} angelegt.")
+            else:
+                depot = new_depot(rules, td)
+        depot["id"], depot["name"], depot["rules"] = d["id"], d["name"], rules
+        history.setdefault("points", [])
+
+        events = execute_pending(depot, trades, rules, td)
+        events += process_signals(depot, trades, rules, td)
+        if valuation_due(depot):
+            events += valuate(depot, rules, td, history)
+        elif intraday_due(history):
+            intraday_snapshot(depot, td, history)
+        else:
+            update_summary(depot)
+        depot["transactions"] = depot["transactions"][:500]
+        loaded[d["id"]] = (depot, history)
+
+        if json.dumps([depot, history], sort_keys=True) != before:
+            it.save_json(depot_path, depot, pretty=False)
+            it.save_json(hist_path, history, pretty=False)
+        try:
+            notify(events, d["name"].split("·")[0].strip())
+        except Exception as err:
+            it.log(f"Push fehlgeschlagen: {err}")
+            failed = True
+
+    it.save_json(DATA_DIR / "depots.json", {"depots": [
+        {"id": d["id"], "name": d["name"], "file": d["file"], "history": d["history"]} for d in defs
+    ]})
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
