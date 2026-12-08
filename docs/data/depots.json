@@ -1,0 +1,16 @@
+{
+ "depots": [
+  {
+   "id": "a",
+   "name": "Depot A · feste Regeln",
+   "file": "depot.json",
+   "history": "history.json"
+  },
+  {
+   "id": "b",
+   "name": "Depot B · Trailing Stop",
+   "file": "depot_b.json",
+   "history": "history_b.json"
+  }
+ ]
+}
