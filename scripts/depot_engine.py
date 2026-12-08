@@ -118,9 +118,18 @@ class TwelveData:
                 with urllib.request.urlopen(url, timeout=30) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 limited = isinstance(data, dict) and data.get("status") == "error" and data.get("code") == 429
+                if limited and "for the day" in str(data.get("message", "")):
+                    raise RuntimeError("Twelve-Data-Tageslimit (800) erreicht – morgen geht es weiter.")
             except urllib.error.HTTPError as err:
                 if err.code != 429:
                     raise
+                body = ""
+                try:
+                    body = err.read().decode("utf-8", "replace")
+                except Exception:
+                    pass
+                if "for the day" in body or "daily" in body.lower():
+                    raise RuntimeError("Twelve-Data-Tageslimit (800) erreicht – morgen geht es weiter.") from None
                 limited = True
             if limited and attempt < 5:
                 it.log("  Twelve-Data-Limit erreicht (läuft evtl. gerade die Marktliste?), warte 61 s …")

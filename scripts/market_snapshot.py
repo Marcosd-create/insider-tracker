@@ -53,7 +53,11 @@ def main() -> int:
 
     de.CREDITS_PER_MINUTE = 6
     td = de.TwelveData(key)
-    quotes = td.quotes(symbols)
+    try:
+        td.quotes(symbols)
+    except Exception as err:  # Teilergebnis trotzdem speichern
+        it.log(f"Abbruch beim Abrufen: {err} – speichere, was bisher da ist.")
+    quotes = {k: v for k, v in td.quote_cache.items() if v}
 
     items = []
     for rank, sym in enumerate(symbols, 1):
@@ -75,8 +79,13 @@ def main() -> int:
             "date": str(q.get("datetime", ""))[:10],
         })
     old = it.load_json(MARKET_PATH, {"items": []})
-    if not items and old.get("items"):
-        it.log("Keine Kurse erhalten – alte Liste bleibt.")
+    if len(items) < len(old.get("items", [])) // 2:
+        # Wenig neue Kurse: alte Werte für die fehlenden Aktien behalten
+        have = {i["symbol"] for i in items}
+        items += [i for i in old["items"] if i["symbol"] not in have]
+        items.sort(key=lambda i: i.get("rank", 999))
+    if not items:
+        it.log("Keine Kurse erhalten.")
         return 1
     it.save_json(MARKET_PATH, {
         "updated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
