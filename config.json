@@ -1,0 +1,37 @@
+{
+  "_hinweis": "Einstellungen fuer den Tracker. Betraege in US-Dollar. Details: README.md",
+  "min_value_usd": 100000,
+  "notify_min_value_usd": 250000,
+  "include_sales": false,
+  "skip_10b5_1_plans": false,
+  "watch_owners": [
+    "BERKSHIRE HATHAWAY",
+    "BUFFETT WARREN",
+    "ICAHN CARL",
+    "PERSHING SQUARE",
+    "ACKMAN WILLIAM"
+  ],
+  "watch_tickers": [],
+  "max_trades_stored": 1000,
+  "depot": {
+    "_hinweis": "Automatisches Test-Depot. Prozentwerte in %, Haltedauer in Tagen.",
+    "start_capital_eur": 50000,
+    "position_pct": 5,
+    "cluster_multiplier": 2,
+    "cluster_window_days": 30,
+    "max_positions": 20,
+    "min_value_usd": 100000,
+    "roles": [
+      "CEO",
+      "CFO",
+      "DIRECTOR"
+    ],
+    "skip_10b5_1": true,
+    "hold_days": 182,
+    "stop_loss_pct": -20,
+    "take_profit_pct": 50,
+    "fee_eur": 1.0,
+    "spread_pct": 0.1,
+    "benchmark": "SPY"
+  }
+}

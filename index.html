@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Insider-Tracker</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #16181d; --muted: #6b7280;
+    --line: #e5e7eb; --buy: #0f8a4f; --buy-bg: #e7f6ee; --sell: #c0392b; --sell-bg: #fbeceb;
+    --star: #b7791f; --accent: #2f5bea;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115; --card: #181b21; --text: #e8eaed; --muted: #9aa0a6;
+      --line: #2a2e36; --buy: #3ecf8e; --buy-bg: #12291f; --sell: #ff6b5e; --sell-bg: #2e1816;
+      --star: #f2c94c; --accent: #7aa2ff;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--text); }
+  header { padding: 20px 16px 8px; max-width: 900px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; font-size: 22px; }
+  .status { color: var(--muted); font-size: 13px; }
+  .filters { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line);
+             padding: 10px 16px; }
+  .filters-inner { max-width: 900px; margin: 0 auto; display: grid; gap: 8px;
+                   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  input[type=search], select { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+                               background: var(--card); color: var(--text); font-size: 14px; }
+  .checks { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; font-size: 14px; }
+  .checks label { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+  main { max-width: 900px; margin: 0 auto; padding: 12px 16px 40px; }
+  .summary { color: var(--muted); font-size: 13px; margin: 4px 0 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-bottom: 10px; }
+  .card.watched { border-color: var(--star); }
+  .row1 { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+  .ticker { font-weight: 700; font-size: 18px; }
+  .issuer { color: var(--muted); font-size: 13px; }
+  .value { font-weight: 700; font-size: 17px; white-space: nowrap; }
+  .badge { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; margin-right: 6px; }
+  .badge.P { color: var(--buy); background: var(--buy-bg); }
+  .badge.S { color: var(--sell); background: var(--sell-bg); }
+  .badge.star { color: var(--star); border: 1px solid var(--star); }
+  .badge.plan { color: var(--muted); border: 1px solid var(--line); }
+  .who { margin: 8px 0 4px; }
+  .who b { font-weight: 600; }
+  .meta { color: var(--muted); font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  .pos-up { color: var(--buy); } .pos-down { color: var(--sell); }
+  a { color: var(--accent); text-decoration: none; }
+  .more { display: block; width: 100%; padding: 12px; border: 1px solid var(--line); border-radius: 10px;
+          background: var(--card); color: var(--text); font-size: 15px; cursor: pointer; }
+  .empty { text-align: center; color: var(--muted); padding: 40px 0; }
+  footer { max-width: 900px; margin: 0 auto; padding: 0 16px 30px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Insider-Tracker</h1>
+  <div class="status" id="status">Lade Daten …</div>
+</header>
+
+<div class="filters">
+  <div class="filters-inner">
+    <input type="search" id="q" placeholder="Ticker, Firma oder Name …">
+    <select id="minValue">
+      <option value="0">Alle Beträge</option>
+      <option value="250000">ab 250.000 $</option>
+      <option value="1000000">ab 1 Mio. $</option>
+      <option value="5000000">ab 5 Mio. $</option>
+      <option value="25000000">ab 25 Mio. $</option>
+    </select>
+    <select id="role">
+      <option value="">Alle Rollen</option>
+      <option value="ceo">CEO</option>
+      <option value="cfo">CFO</option>
+      <option value="director">Director</option>
+      <option value="ten">10%-Eigentümer</option>
+    </select>
+    <select id="type">
+      <option value="">Käufe &amp; Verkäufe</option>
+      <option value="P">Nur Käufe</option>
+      <option value="S">Nur Verkäufe</option>
+    </select>
+    <div class="checks">
+      <label><input type="checkbox" id="onlyWatched"> nur ⭐</label>
+      <label><input type="checkbox" id="noPlan"> ohne 10b5-1</label>
+    </div>
+  </div>
+</div>
+
+<main>
+  <div class="summary" id="summary"></div>
+  <div id="list"></div>
+</main>
+
+<footer>
+  Daten: SEC EDGAR, Form 4 (Insider müssen innerhalb von 2 Werktagen melden). „10b5-1“ = vorab geplanter Handel,
+  meist weniger aussagekräftig. ⭐ = von dir beobachtet. Keine Anlageberatung.
+</footer>
+
+<script>
+const PAGE = 50;
+let all = [], shown = PAGE;
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const num = (v) => Number(v).toLocaleString("de-DE", {maximumFractionDigits: 0});
+const price = (v) => Number(v).toLocaleString("de-DE", {minimumFractionDigits: 2, maximumFractionDigits: 2}) + " $";
+function usd(v) {
+  if (v >= 1e9) return (v / 1e9).toLocaleString("de-DE", {maximumFractionDigits: 2}) + " Mrd. $";
+  if (v >= 1e6) return (v / 1e6).toLocaleString("de-DE", {maximumFractionDigits: 1}) + " Mio. $";
+  return num(v) + " $";
+}
+function when(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? "" : d.toLocaleString("de-DE", {dateStyle: "short", timeStyle: "short"});
+}
+const ROLE_RE = {
+  ceo: /\bceo\b|chief executive/i,
+  cfo: /\bcfo\b|chief financial/i,
+  director: /director/i,
+  ten: /10%/,
+};
+
+function filtered() {
+  const q = $("q").value.trim().toLowerCase();
+  const minV = Number($("minValue").value);
+  const role = $("role").value;
+  const type = $("type").value;
+  const onlyW = $("onlyWatched").checked;
+  const noPlan = $("noPlan").checked;
+  return all.filter(t => {
+    if (type && t.type !== type) return false;
+    if (t.value < minV) return false;
+    if (onlyW && !t.watched) return false;
+    if (noPlan && t.plan_10b5_1) return false;
+    if (role && !ROLE_RE[role].test((t.roles || []).join(" "))) return false;
+    if (q) {
+      const hay = [t.ticker, t.issuer, ...(t.owners || [])].join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function card(t) {
+  let pos = "";
+  if (t.new_position) pos = `<span class="pos-up">neue Position</span>`;
+  else if (t.position_change_pct != null) {
+    const p = t.position_change_pct;
+    pos = `<span class="${p >= 0 ? "pos-up" : "pos-down"}">Position ${p >= 0 ? "+" : ""}${p.toLocaleString("de-DE")} %</span>`;
+  }
+  const dates = t.trade_date_end && t.trade_date_end !== t.trade_date
+    ? `${esc(t.trade_date)} – ${esc(t.trade_date_end)}` : esc(t.trade_date);
+  return `
+  <div class="card${t.watched ? " watched" : ""}">
+    <div class="row1">
+      <div>
+        <span class="ticker">${esc(t.ticker || "?")}</span>
+        <div class="issuer">${esc(t.issuer)}</div>
+      </div>
+      <div class="value">${usd(t.value)}</div>
+    </div>
+    <div class="who">
+      <span class="badge ${t.type}">${esc(t.label)}</span>
+      ${t.watched ? '<span class="badge star">⭐ beobachtet</span>' : ""}
+      ${t.plan_10b5_1 ? '<span class="badge plan">10b5-1-Plan</span>' : ""}
+      <div style="margin-top:6px"><b>${esc((t.owners || []).join(" / "))}</b>${t.roles && t.roles.length ? " · " + esc(t.roles.join(", ")) : ""}</div>
+    </div>
+    <div class="meta">
+      <span>${num(t.shares)} Aktien à ${price(t.avg_price)}</span>
+      ${pos}
+      <span>Handel: ${dates}</span>
+      <span>Gemeldet: ${esc(when(t.filed))}</span>
+      <a href="${esc(t.url)}" target="_blank" rel="noopener">SEC-Meldung ↗</a>
+    </div>
+  </div>`;
+}
+
+function render() {
+  const list = filtered();
+  const total = list.reduce((s, t) => s + (t.value || 0), 0);
+  $("summary").textContent = `${list.length} Trades · zusammen ${usd(total)}`;
+  if (!list.length) {
+    $("list").innerHTML = `<div class="empty">${all.length ? "Keine Trades für diese Filter." : "Noch keine Trades gespeichert – der erste Lauf kommt bald."}</div>`;
+    return;
+  }
+  let html = list.slice(0, shown).map(card).join("");
+  if (list.length > shown) html += `<button class="more" id="more">Weitere ${Math.min(PAGE, list.length - shown)} anzeigen</button>`;
+  $("list").innerHTML = html;
+  const more = $("more");
+  if (more) more.onclick = () => { shown += PAGE; render(); };
+}
+
+async function load() {
+  const bust = "?t=" + Date.now();
+  try {
+    const [tr, st] = await Promise.all([
+      fetch("data/trades.json" + bust).then(r => r.json()),
+      fetch("data/status.json" + bust).then(r => r.ok ? r.json() : null).catch(() => null),
+    ]);
+    all = tr.trades || [];
+    $("status").textContent = st && st.last_check
+      ? `Zuletzt geprüft: ${when(st.last_check)}`
+      : "Noch kein Lauf erfolgt.";
+  } catch (e) {
+    $("status").textContent = "Daten konnten nicht geladen werden.";
+  }
+  render();
+}
+
+for (const id of ["q", "minValue", "role", "type", "onlyWatched", "noPlan"]) {
+  $(id).addEventListener("input", () => { shown = PAGE; render(); });
+}
+load();
+</script>
+</body>
+</html>
