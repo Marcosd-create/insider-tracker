@@ -581,6 +581,20 @@ def intraday_snapshot(depot: dict, td: TwelveData, history: dict) -> None:
     bench_value = benchmark_value(depot, quotes, fx, last_bench)
     total = update_summary(depot, bench_value)
     now = now_utc()
+
+    # Erster Stundenwert des Tages: Startpunkt = Schlussstand des Vortags um 9:30 Uhr New York,
+    # damit das 1-Tages-Diagramm sofort eine Linie zeigt und "heute" sich auf den Vortag bezieht.
+    ny = ny_now()
+    open_utc = ny.replace(hour=9, minute=30, second=0, microsecond=0).astimezone(timezone.utc)
+    has_today = any((it.parse_dt(p["t"]) or now) >= open_utc for p in pts)
+    if not has_today:
+        prev = [p for p in history.get("points", []) if p["date"] < now.date().isoformat()]
+        if prev:
+            start_value, start_bench = prev[-1]["value_eur"], prev[-1]["benchmark_eur"]
+        else:
+            start_value, start_bench = depot["start_capital_eur"], depot["start_capital_eur"]
+        pts.append({"t": open_utc.isoformat(timespec="seconds"), "value_eur": round(start_value, 2),
+                    "benchmark_eur": round(start_bench, 2), "prev_close": True})
     pts.append({"t": now.isoformat(timespec="seconds"), "value_eur": round(total, 2), "benchmark_eur": round(bench_value, 2)})
     cutoff = now - timedelta(days=INTRADAY_KEEP_DAYS)
     history["intraday"] = [p for p in pts if (it.parse_dt(p["t"]) or now) >= cutoff]
